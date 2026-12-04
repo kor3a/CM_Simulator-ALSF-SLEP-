@@ -209,15 +209,15 @@ public partial class MainViewModel : ViewModelBase
     private void SyncIcc2VisualWithCm()
     {
         // Sync message data
-        icc2MessageData = cmMessageData;
+        icc2MessageData = GetExpectedIccData(2);
         _icc2Page.IsCommandErrorVisible = false;
         _homePage.Lvicc2PgStatus = false;
 
         // Determine CM state and update ICC 2 visual to match
-        bool cmOn = (cmMessageData & fOnByte) == fOnByte;
-        bool cmLow = (cmMessageData & fLowByte) == fLowByte;
-        bool cmMed = (cmMessageData & fMedByte) == fMedByte;
-        bool cmHigh = (cmMessageData & fHighByte) == fHighByte;
+        bool cmOn = (GetExpectedIccData(2) & fOnByte) == fOnByte;
+        bool cmLow = (GetExpectedIccData(2) & fLowByte) == fLowByte;
+        bool cmMed = (GetExpectedIccData(2) & fMedByte) == fMedByte;
+        bool cmHigh = (GetExpectedIccData(2) & fHighByte) == fHighByte;
 
         // Update state flags
         icc2On = cmOn;
@@ -289,15 +289,15 @@ public partial class MainViewModel : ViewModelBase
     private void SyncIcc4VisualWithCm()
     {
         // Sync message data
-        icc4MessageData = cmMessageData;
+        icc4MessageData = GetExpectedIccData(4);
         _icc4Page.IsCommandErrorVisible = false;
         _homePage.Lvicc4PgStatus = false;
 
         // Determine CM state and update ICC 4 visual to match
-        bool cmOn = (cmMessageData & fOnByte) == fOnByte;
-        bool cmLow = (cmMessageData & fLowByte) == fLowByte;
-        bool cmMed = (cmMessageData & fMedByte) == fMedByte;
-        bool cmHigh = (cmMessageData & fHighByte) == fHighByte;
+        bool cmOn = (GetExpectedIccData(4) & fOnByte) == fOnByte;
+        bool cmLow = (GetExpectedIccData(4) & fLowByte) == fLowByte;
+        bool cmMed = (GetExpectedIccData(4) & fMedByte) == fMedByte;
+        bool cmHigh = (GetExpectedIccData(4) & fHighByte) == fHighByte;
 
         // Update state flags
         icc4On = cmOn;
@@ -369,15 +369,15 @@ public partial class MainViewModel : ViewModelBase
     private void SyncIcc1VisualWithCm()
     {
         // Sync message data
-        icc1MessageData = cmMessageData;
+        icc1MessageData = GetExpectedIccData(1);
         _icc1Page.IsCommandErrorVisible = false;
         _homePage.Lvicc1PgStatus = false;
 
         // Determine CM state and update ICC 1 visual to match
-        bool cmOn = (cmMessageData & fOnByte) == fOnByte;
-        bool cmLow = (cmMessageData & fLowByte) == fLowByte;
-        bool cmMed = (cmMessageData & fMedByte) == fMedByte;
-        bool cmHigh = (cmMessageData & fHighByte) == fHighByte;
+        bool cmOn = (GetExpectedIccData(1) & fOnByte) == fOnByte;
+        bool cmLow = (GetExpectedIccData(1) & fLowByte) == fLowByte;
+        bool cmMed = (GetExpectedIccData(1) & fMedByte) == fMedByte;
+        bool cmHigh = (GetExpectedIccData(1) & fHighByte) == fHighByte;
 
         // Update state flags
         icc1On = cmOn;
@@ -449,15 +449,15 @@ public partial class MainViewModel : ViewModelBase
     private void SyncIcc3VisualWithCm()
     {
         // Sync message data
-        icc3MessageData = cmMessageData;
+        icc3MessageData = GetExpectedIccData(3);
         _icc3Page.IsCommandErrorVisible = false;
         _homePage.Lvicc3PgStatus = false;
 
         // Determine CM state and update ICC 3 visual to match
-        bool cmOn = (cmMessageData & fOnByte) == fOnByte;
-        bool cmLow = (cmMessageData & fLowByte) == fLowByte;
-        bool cmMed = (cmMessageData & fMedByte) == fMedByte;
-        bool cmHigh = (cmMessageData & fHighByte) == fHighByte;
+        bool cmOn = (GetExpectedIccData(3) & fOnByte) == fOnByte;
+        bool cmLow = (GetExpectedIccData(3) & fLowByte) == fLowByte;
+        bool cmMed = (GetExpectedIccData(3) & fMedByte) == fMedByte;
+        bool cmHigh = (GetExpectedIccData(3) & fHighByte) == fHighByte;
 
         // Update state flags
         icc3On = cmOn;
@@ -1009,6 +1009,166 @@ public partial class MainViewModel : ViewModelBase
     #endregion
 
     /// <summary>
+    /// Intensity set for one LVICC from its own page (index 1-21). Null means the
+    /// LVICC follows the global CM Control state in cmMessageData. Only the ON/OFF and
+    /// LOW/MED/HIGH bits are kept here, so the ALSF/SSALR mode bits always follow the CM.
+    /// A global CM command clears all of these.
+    /// </summary>
+    private readonly byte?[] _iccIntensityOverride = new byte?[22];
+
+    private byte IntensityBits => (byte)(fOnByte | fOffByte | fLowByte | fMedByte | fHighByte);
+
+    /// <summary>
+    /// Stopwatch timestamp of the last LOW/MED/HI command sent from each LVICC page
+    /// (index 1-21), 0 when no reply is pending. Used to log the response time.
+    /// </summary>
+    private readonly long[] _iccCommandSentAt = new long[22];
+
+    private const int IccResponseTimeoutMs = 1000;
+
+    /// <summary>
+    /// If this message is a PLCK/LVICC's reply to a LOW/MED/HI command sent from its page
+    /// (COMMANDS RESPONSE 0x42 or ACK 0x78), returns the log line with the response time
+    /// in ms and clears the pending timer. Otherwise returns null.
+    /// </summary>
+    private string? TakeIccResponseTime(byte[] message)
+    {
+        if (message.Length < 4)
+            return null;
+
+        byte messageId = message[3];
+        if (messageId != COMMANDS_RESPONSE && messageId != ACK)
+            return null;
+
+        int iccNumber = GetIccNumber(message[2]);
+        if (iccNumber < 1 || iccNumber > 21)
+            return null;
+
+        long sentAt = Interlocked.Exchange(ref _iccCommandSentAt[iccNumber], 0);
+        if (sentAt == 0)
+            return null;
+
+        double ms = Stopwatch.GetElapsedTime(sentAt).TotalMilliseconds;
+        return $"Response from PLCK{iccNumber}/LVICC{iccNumber} (0x{message[2]:X2}, message ID 0x{messageId:X2}) in {ms:F1} ms";
+    }
+
+    /// <summary>
+    /// The command data a given LVICC (1-21) should be running: the global CM state,
+    /// with that LVICC's own ON/intensity bits if they were set from its page.
+    /// Responses from the LVICC are compared against this.
+    /// </summary>
+    public byte GetExpectedIccData(int iccNumber)
+    {
+        byte? overrideBits = iccNumber >= 1 && iccNumber <= 21 ? _iccIntensityOverride[iccNumber] : null;
+        if (overrideBits == null)
+            return cmMessageData;
+
+        return (byte)((cmMessageData & ~IntensityBits) | overrideBits.Value);
+    }
+
+    /// <summary>
+    /// Builds a 9-byte CM Command Message (message ID 0x82) for the given destination.
+    /// </summary>
+    private byte[] BuildCmCommand(byte destination, byte data)
+    {
+        byte[] cmCommandTx = new byte[9];
+        cmCommandTx[0] = start;
+        cmCommandTx[1] = destination;
+        cmCommandTx[2] = cm;
+        // message ID = Message Type (10) 10; Message Number (0x02) 0010 = 10000010
+        cmCommandTx[3] = 0x82;
+        cmCommandTx[4] = 0x01;
+        cmCommandTx[5] = data;
+        cmCommandTx[6] = end;
+
+        // compute crc16 for bytes 0 to 6
+        byte[] payload = new byte[7];
+        Array.Copy(cmCommandTx, 0, payload, 0, 7);
+        byte[] crc = ComputeCrc16(payload);
+        cmCommandTx[7] = crc[1];
+        cmCommandTx[8] = crc[0];
+        return cmCommandTx;
+    }
+
+    /// <summary>
+    /// Sends a CM Command Message addressed to a single PLCK/LVICC (0x26-0x3A) instead of
+    /// the global address, turning just that unit ON at the given intensity
+    /// (fLowByte, fMedByte or fHighByte). Used by the LOW/MED/HI buttons on each LVICC page.
+    /// </summary>
+    public async Task SendIccIntensityCommandAsync(int iccNumber, byte intensityByte)
+    {
+        if (iccNumber < 1 || iccNumber > 21)
+            return;
+
+        string level = intensityByte == fHighByte ? "HIGH" : intensityByte == fMedByte ? "MED" : "LOW";
+
+        // Test mode only drives the UI - nothing goes out over the serial port
+        if (_homePage.TestModeActive)
+        {
+            _homePage.ShowTestModeIntensity(iccNumber, level);
+            return;
+        }
+
+        _iccIntensityOverride[iccNumber] = (byte)(fOnByte | intensityByte);
+        byte destination = GetIccAddress(iccNumber);
+        byte[] cmCommandTx = BuildCmCommand(destination, GetExpectedIccData(iccNumber));
+
+        await _serialSemaphore.WaitAsync();
+        try
+        {
+            if (Sp != null && Sp.IsOpen)
+            {
+                Sp.RtsEnable = true;
+                Sp.Write(cmCommandTx, 0, cmCommandTx.Length);
+                long sentAt = Stopwatch.GetTimestamp();
+                Interlocked.Exchange(ref _iccCommandSentAt[iccNumber], sentAt);
+                Sp.RtsEnable = false;
+
+                // Report it if the unit never answers
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(IccResponseTimeoutMs);
+                    if (Interlocked.CompareExchange(ref _iccCommandSentAt[iccNumber], 0, sentAt) == sentAt)
+                    {
+                        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                            _homePage.AppendLog($"No response from PLCK{iccNumber}/LVICC{iccNumber} (0x{destination:X2}) within {IccResponseTimeoutMs} ms"));
+                    }
+                });
+
+                // Give LVICC 1-4 time to process the command before comparing again
+                if (destination == icc1) _skipIcc1Comparisons = 5;
+                else if (destination == icc2) _skipIcc2Comparisons = 5;
+                else if (destination == icc3) _skipIcc3Comparisons = 5;
+                else if (destination == icc4) _skipIcc4Comparisons = 5;
+
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _homePage.AppendLog($"Sent CM {level} command to PLCK{iccNumber}/LVICC{iccNumber} (0x{destination:X2}): {BitConverter.ToString(cmCommandTx)}");
+                    _homePage.TxStatus = new SolidColorBrush(Colors.Green);
+                });
+
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(300); // blink duration
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        _homePage.TxStatus = new SolidColorBrush(Colors.LightGray);
+                    });
+                });
+            }
+            else
+            {
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                    _homePage.AppendLog($"Error: Could not send CM {level} command to PLCK{iccNumber}/LVICC{iccNumber} (0x{destination:X2}) - port is not open"));
+            }
+        }
+        finally
+        {
+            _serialSemaphore.Release();
+        }
+    }
+
+    /// <summary>
     /// Tracks which ICC addresses have been polled and are ready for normal polling.
     /// New addresses need extra time after sending POST results.
     /// </summary>
@@ -1173,12 +1333,12 @@ public partial class MainViewModel : ViewModelBase
     public void SyncEvenNumberedLviccData()
     {
         // Sync ICC 2 with CM data and clear any errors
-        icc2MessageData = cmMessageData;
+        icc2MessageData = GetExpectedIccData(2);
         _icc2Page.IsCommandErrorVisible = false;
         _homePage.Lvicc2PgStatus = false;
 
         // Sync ICC 4 with CM data and clear any errors
-        icc4MessageData = cmMessageData;
+        icc4MessageData = GetExpectedIccData(4);
         _icc4Page.IsCommandErrorVisible = false;
         _homePage.Lvicc4PgStatus = false;
     }
@@ -2011,6 +2171,9 @@ public partial class MainViewModel : ViewModelBase
     // Mocking CM: Global Command Message (CM to ICC)
     public void SendCmCommand()
     {
+        // A global command puts every LVICC back on the CM Control state
+        Array.Clear(_iccIntensityOverride);
+
         byte[] cmCommandTx = new byte[9];
         cmCommandTx[0] = start;
         // destination
@@ -2145,7 +2308,8 @@ public partial class MainViewModel : ViewModelBase
         cmCommandTx[3] = 0x82;
         // length
         cmCommandTx[4] = 0x01;
-        cmCommandTx[5] = cmMessageData;
+        // this LVICC's own state (an intensity set from its page, if any)
+        cmCommandTx[5] = GetExpectedIccData(GetIccNumber(destination));
         cmCommandTx[6] = end;
 
         // compute crc16 for bytes 0 to 6
@@ -2700,6 +2864,9 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public async Task SendCmCommandAsync()
     {
+        // A global command puts every LVICC back on the CM Control state
+        Array.Clear(_iccIntensityOverride);
+
         await _serialSemaphore.WaitAsync();
         try
         {
@@ -2898,7 +3065,17 @@ public partial class MainViewModel : ViewModelBase
                 {
                     _currentMessage.Add(b);
                     byte[] messageCopy = _currentMessage.ToArray();
-                    Dispatcher.UIThread.InvokeAsync(() => ProcessMessage(messageCopy));
+                    // Timed here, as the last byte arrives, so the UI dispatch and the
+                    // 300 ms RX blink in ProcessMessage don't count toward the response time
+                    string? responseTimeLog = TakeIccResponseTime(messageCopy);
+                    Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        Task task = ProcessMessage(messageCopy);
+                        // Posted after ProcessMessage's "Received:" line so it reads underneath it
+                        if (responseTimeLog != null)
+                            Dispatcher.UIThread.Post(() => _homePage.AppendLog(responseTimeLog));
+                        return task;
+                    });
                     ResetParser();
                 }else
                 {
@@ -3630,9 +3807,9 @@ public partial class MainViewModel : ViewModelBase
 
                             }
                             // compare cmMessageData to iccMessageData
-                            if(cmMessageData != icc1MessageData)
+                            if(GetExpectedIccData(1) != icc1MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc1MessageData, "ICC1");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(1), icc1MessageData, "ICC1");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc1);
                             }
@@ -3865,9 +4042,9 @@ public partial class MainViewModel : ViewModelBase
 
                             }
                             // compare cmMessageData to iccMessageData (skip counter is handled at case start)
-                            if (AlsfMode && cmMessageData != icc2MessageData)
+                            if (AlsfMode && GetExpectedIccData(2) != icc2MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc2MessageData, "ICC2");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(2), icc2MessageData, "ICC2");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc2);
                             }
@@ -4099,9 +4276,9 @@ public partial class MainViewModel : ViewModelBase
 
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc3MessageData)
+                            if (GetExpectedIccData(3) != icc3MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc3MessageData, "ICC3");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(3), icc3MessageData, "ICC3");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc3);
                             }
@@ -4334,9 +4511,9 @@ public partial class MainViewModel : ViewModelBase
 
                             }
                             // compare cmMessageData to iccMessageData (skip counter is handled at case start)
-                            if (AlsfMode && cmMessageData != icc4MessageData)
+                            if (AlsfMode && GetExpectedIccData(4) != icc4MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc4MessageData, "ICC4");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(4), icc4MessageData, "ICC4");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc4);
                             }
@@ -4707,9 +4884,9 @@ public partial class MainViewModel : ViewModelBase
 
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc5MessageData)
+                            if (GetExpectedIccData(5) != icc5MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc5MessageData, "ICC5");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(5), icc5MessageData, "ICC5");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc5);
                             }
@@ -4912,9 +5089,9 @@ public partial class MainViewModel : ViewModelBase
 
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc6MessageData)
+                            if (GetExpectedIccData(6) != icc6MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc6MessageData, "ICC6");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(6), icc6MessageData, "ICC6");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc6);
                             }
@@ -5121,9 +5298,9 @@ public partial class MainViewModel : ViewModelBase
                             // compare cmMessageData to iccMessageData
                             // STATUS = OFF + ALSF
                             // cmMessageData = 162 (A2) (10100010); icc7MessageData = 134 (86) (10000110)
-                            if (cmMessageData != icc7MessageData)
+                            if (GetExpectedIccData(7) != icc7MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc7MessageData, "ICC7");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(7), icc7MessageData, "ICC7");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc7);
                             }
@@ -5327,9 +5504,9 @@ public partial class MainViewModel : ViewModelBase
 
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc8MessageData)
+                            if (GetExpectedIccData(8) != icc8MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc8MessageData, "ICC8");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(8), icc8MessageData, "ICC8");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc8);
                             }
@@ -5532,9 +5709,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc9MessageData)
+                            if (GetExpectedIccData(9) != icc9MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc9MessageData, "ICC9");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(9), icc9MessageData, "ICC9");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc9);
                             }
@@ -5736,9 +5913,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc10MessageData)
+                            if (GetExpectedIccData(10) != icc10MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc10MessageData, "ICC10");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(10), icc10MessageData, "ICC10");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc10);
                             }
@@ -5940,9 +6117,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc11MessageData)
+                            if (GetExpectedIccData(11) != icc11MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc11MessageData, "ICC11");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(11), icc11MessageData, "ICC11");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc11);
                             }
@@ -6144,9 +6321,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc12MessageData)
+                            if (GetExpectedIccData(12) != icc12MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc12MessageData, "ICC12");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(12), icc12MessageData, "ICC12");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc12);
                             }
@@ -6348,9 +6525,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc13MessageData)
+                            if (GetExpectedIccData(13) != icc13MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc13MessageData, "ICC13");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(13), icc13MessageData, "ICC13");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc13);
                             }
@@ -6552,9 +6729,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc14MessageData)
+                            if (GetExpectedIccData(14) != icc14MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc14MessageData, "ICC14");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(14), icc14MessageData, "ICC14");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc14);
                             }
@@ -6756,9 +6933,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc15MessageData)
+                            if (GetExpectedIccData(15) != icc15MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc15MessageData, "ICC15");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(15), icc15MessageData, "ICC15");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc15);
                             }
@@ -6960,9 +7137,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc16MessageData)
+                            if (GetExpectedIccData(16) != icc16MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc16MessageData, "ICC16");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(16), icc16MessageData, "ICC16");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc16);
                             }
@@ -7164,9 +7341,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc17MessageData)
+                            if (GetExpectedIccData(17) != icc17MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc17MessageData, "ICC17");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(17), icc17MessageData, "ICC17");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc17);
                             }
@@ -7368,9 +7545,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc18MessageData)
+                            if (GetExpectedIccData(18) != icc18MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc18MessageData, "ICC18");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(18), icc18MessageData, "ICC18");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc18);
                             }
@@ -7572,9 +7749,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc19MessageData)
+                            if (GetExpectedIccData(19) != icc19MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc19MessageData, "ICC19");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(19), icc19MessageData, "ICC19");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc19);
                             }
@@ -7776,9 +7953,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc20MessageData)
+                            if (GetExpectedIccData(20) != icc20MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc20MessageData, "ICC20");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(20), icc20MessageData, "ICC20");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc20);
                             }
@@ -7980,9 +8157,9 @@ public partial class MainViewModel : ViewModelBase
                                 // enhanced mode - 34 bytes
                             }
                             // compare cmMessageData to iccMessageData
-                            if (cmMessageData != icc21MessageData)
+                            if (GetExpectedIccData(21) != icc21MessageData)
                             {
-                                string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc21MessageData, "ICC21");
+                                string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(21), icc21MessageData, "ICC21");
                                 Avalonia.Threading.Dispatcher.UIThread.Post(() => _homePage.AppendLog(mismatchInfo.TrimEnd()));
                                 SendCmCommand(icc21);
                             }
@@ -9205,9 +9382,9 @@ public partial class MainViewModel : ViewModelBase
         // Copy mode bits directly from ICC response
         icc1MessageData = (byte)((icc1MessageData & ~(alsfModeByte | ssalrModeByte)) | (message & (alsfModeByte | ssalrModeByte)));
 
-        if (cmMessageData != icc1MessageData)
+        if (GetExpectedIccData(1) != icc1MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc1MessageData, "ICC1");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(1), icc1MessageData, "ICC1");
             //_homePage.AppendLog("\nSETTING ERROR: CM and LVICC 1 do not match." + mismatchInfo);
 
             // activate mode error
@@ -9371,9 +9548,9 @@ public partial class MainViewModel : ViewModelBase
         // Copy mode bits directly from ICC response
         icc2MessageData = (byte)((icc2MessageData & ~(alsfModeByte | ssalrModeByte)) | (message & (alsfModeByte | ssalrModeByte)));
         // Check for mismatch (skip counter is handled at method start)
-        if (AlsfMode && cmMessageData != icc2MessageData)
+        if (AlsfMode && GetExpectedIccData(2) != icc2MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc2MessageData, "ICC2");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(2), icc2MessageData, "ICC2");
             //_homePage.AppendLog("\nSETTING ERROR: CM and LVICC 2 do not match." + mismatchInfo);
 
             // activate mode error
@@ -9540,9 +9717,9 @@ public partial class MainViewModel : ViewModelBase
         }
         // Copy mode bits directly from ICC response
         icc3MessageData = (byte)((icc3MessageData & ~(alsfModeByte | ssalrModeByte)) | (message & (alsfModeByte | ssalrModeByte)));
-        if (cmMessageData != icc3MessageData)
+        if (GetExpectedIccData(3) != icc3MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc3MessageData, "ICC3");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(3), icc3MessageData, "ICC3");
            // _homePage.AppendLog("\nSETTING ERROR: CM and LVICC 3 do not match." + mismatchInfo);
 
             // activate mode error
@@ -9706,9 +9883,9 @@ public partial class MainViewModel : ViewModelBase
         // Copy mode bits directly from ICC response
         icc4MessageData = (byte)((icc4MessageData & ~(alsfModeByte | ssalrModeByte)) | (message & (alsfModeByte | ssalrModeByte)));
         // Check for mismatch (skip counter is handled at method start)
-        if (AlsfMode && cmMessageData != icc4MessageData)
+        if (AlsfMode && GetExpectedIccData(4) != icc4MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc4MessageData, "ICC4");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(4), icc4MessageData, "ICC4");
             //_homePage.AppendLog("\nSETTING ERROR: CM and LVICC 4 do not match." + mismatchInfo);
 
             // activate mode error
@@ -9869,9 +10046,9 @@ public partial class MainViewModel : ViewModelBase
                 }
             }
         }
-        if (cmMessageData != icc5MessageData)
+        if (GetExpectedIccData(5) != icc5MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc5MessageData, "ICC5");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(5), icc5MessageData, "ICC5");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 5 do not match." + mismatchInfo);
 
             // activate mode error
@@ -10031,9 +10208,9 @@ public partial class MainViewModel : ViewModelBase
                 }
             }
         }
-        if (cmMessageData != icc6MessageData)
+        if (GetExpectedIccData(6) != icc6MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc6MessageData, "ICC6");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(6), icc6MessageData, "ICC6");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 6 do not match." + mismatchInfo);
 
             // activate mode error
@@ -10194,9 +10371,9 @@ public partial class MainViewModel : ViewModelBase
                 }
             }
         }
-        if (cmMessageData != icc7MessageData)
+        if (GetExpectedIccData(7) != icc7MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc7MessageData, "ICC7");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(7), icc7MessageData, "ICC7");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 7 do not match." + mismatchInfo);
 
             // activate mode error
@@ -10356,9 +10533,9 @@ public partial class MainViewModel : ViewModelBase
                 }
             }
         }
-        if (cmMessageData != icc8MessageData)
+        if (GetExpectedIccData(8) != icc8MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc8MessageData, "ICC8");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(8), icc8MessageData, "ICC8");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 8 do not match." + mismatchInfo);
 
             // activate mode error
@@ -10518,9 +10695,9 @@ public partial class MainViewModel : ViewModelBase
                 }
             }
         }
-        if (cmMessageData != icc9MessageData)
+        if (GetExpectedIccData(9) != icc9MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc9MessageData, "ICC9");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(9), icc9MessageData, "ICC9");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 9 do not match." + mismatchInfo);
 
             // activate mode error
@@ -10680,9 +10857,9 @@ public partial class MainViewModel : ViewModelBase
                 }
             }
         }
-        if (cmMessageData != icc10MessageData)
+        if (GetExpectedIccData(10) != icc10MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc10MessageData, "ICC10");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(10), icc10MessageData, "ICC10");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 10 do not match." + mismatchInfo);
 
             // activate mode error
@@ -10843,9 +11020,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc11MessageData)
+        if (GetExpectedIccData(11) != icc11MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc11MessageData, "ICC11");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(11), icc11MessageData, "ICC11");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 11 do not match." + mismatchInfo);
 
             // activate mode error
@@ -11006,9 +11183,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc12MessageData)
+        if (GetExpectedIccData(12) != icc12MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc12MessageData, "ICC12");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(12), icc12MessageData, "ICC12");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 12 do not match." + mismatchInfo);
 
             // activate mode error
@@ -11169,9 +11346,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc13MessageData)
+        if (GetExpectedIccData(13) != icc13MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc13MessageData, "ICC13");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(13), icc13MessageData, "ICC13");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 13 do not match." + mismatchInfo);
 
             // activate mode error
@@ -11332,9 +11509,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc14MessageData)
+        if (GetExpectedIccData(14) != icc14MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc14MessageData, "ICC14");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(14), icc14MessageData, "ICC14");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 14 do not match." + mismatchInfo);
 
             // activate mode error
@@ -11494,9 +11671,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc15MessageData)
+        if (GetExpectedIccData(15) != icc15MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc15MessageData, "ICC15");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(15), icc15MessageData, "ICC15");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 15 do not match." + mismatchInfo);
 
             // activate mode error
@@ -11657,9 +11834,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc16MessageData)
+        if (GetExpectedIccData(16) != icc16MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc16MessageData, "ICC16");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(16), icc16MessageData, "ICC16");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 16 do not match." + mismatchInfo);
 
             // activate mode error
@@ -11820,9 +11997,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc17MessageData)
+        if (GetExpectedIccData(17) != icc17MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc17MessageData, "ICC17");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(17), icc17MessageData, "ICC17");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 17 do not match." + mismatchInfo);
 
             // activate mode error
@@ -11983,9 +12160,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc18MessageData)
+        if (GetExpectedIccData(18) != icc18MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc18MessageData, "ICC18");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(18), icc18MessageData, "ICC18");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 18 do not match." + mismatchInfo);
 
             // activate mode error
@@ -12146,9 +12323,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc19MessageData)
+        if (GetExpectedIccData(19) != icc19MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc19MessageData, "ICC19");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(19), icc19MessageData, "ICC19");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 19 do not match." + mismatchInfo);
 
             // activate mode error
@@ -12309,9 +12486,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (cmMessageData != icc20MessageData)
+        if (GetExpectedIccData(20) != icc20MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc20MessageData, "ICC20");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(20), icc20MessageData, "ICC20");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 20 do not match." + mismatchInfo);
 
             // activate mode error
@@ -12472,9 +12649,9 @@ public partial class MainViewModel : ViewModelBase
             }
         }
         
-        if (cmMessageData != icc21MessageData)
+        if (GetExpectedIccData(21) != icc21MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc21MessageData, "ICC21");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(21), icc21MessageData, "ICC21");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 21 do not match." + mismatchInfo);
 
             // activate mode error
@@ -12740,9 +12917,9 @@ public partial class MainViewModel : ViewModelBase
             _icc1Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc1Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        //if (cmMessageData != icc1MessageData)
+        //if (GetExpectedIccData(1) != icc1MessageData)
         //{
-        //    string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc1MessageData, "ICC1");
+        //    string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(1), icc1MessageData, "ICC1");
         //    _homePage.AppendLog("\n[CONFIG] SETTING ERROR: CM and LVICC 1 do not match." + mismatchInfo);
 
         //    // activate mode error
@@ -13008,9 +13185,9 @@ public partial class MainViewModel : ViewModelBase
             _icc2Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
         // Check for mismatch (skip counter is handled at method start)
-        //if (AlsfMode && cmMessageData != icc2MessageData)
+        //if (AlsfMode && GetExpectedIccData(2) != icc2MessageData)
         //{
-        //    string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc2MessageData, "ICC2");
+        //    string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(2), icc2MessageData, "ICC2");
         //    _homePage.AppendLog("\n[CONFIG] SETTING ERROR: CM and LVICC 2 do not match." + mismatchInfo);
 
         //    // activate mode error
@@ -13277,9 +13454,9 @@ public partial class MainViewModel : ViewModelBase
             _icc3Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc3Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        //if (cmMessageData != icc3MessageData)
+        //if (GetExpectedIccData(3) != icc3MessageData)
         //{
-        //    string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc3MessageData, "ICC3");
+        //    string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(3), icc3MessageData, "ICC3");
         //    _homePage.AppendLog("\n[CONFIG] SETTING ERROR: CM and LVICC 3 do not match." + mismatchInfo);
 
         //    // activate mode error
@@ -13547,9 +13724,9 @@ public partial class MainViewModel : ViewModelBase
             _icc4Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
         // Check for mismatch (skip counter is handled at method start)
-        //if (AlsfMode && cmMessageData != icc4MessageData)
+        //if (AlsfMode && GetExpectedIccData(4) != icc4MessageData)
         //{
-        //    string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc4MessageData, "ICC4");
+        //    string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(4), icc4MessageData, "ICC4");
         //    _homePage.AppendLog("\n[CONFIG] SETTING ERROR: CM and LVICC 4 do not match." + mismatchInfo);
 
         //    // activate mode error
@@ -13797,9 +13974,9 @@ public partial class MainViewModel : ViewModelBase
             _icc5Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc5Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc5MessageData)
+        if (GetExpectedIccData(5) != icc5MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc5MessageData, "ICC5");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(5), icc5MessageData, "ICC5");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 5 do not match." + mismatchInfo);
 
             // activate mode error
@@ -14046,9 +14223,9 @@ public partial class MainViewModel : ViewModelBase
             _icc6Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc6Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc6MessageData)
+        if (GetExpectedIccData(6) != icc6MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc6MessageData, "ICC6");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(6), icc6MessageData, "ICC6");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 6 do not match." + mismatchInfo);
 
             // activate mode error
@@ -14296,9 +14473,9 @@ public partial class MainViewModel : ViewModelBase
             _icc7Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
 
-        if (cmMessageData != icc7MessageData)
+        if (GetExpectedIccData(7) != icc7MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc7MessageData, "ICC7");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(7), icc7MessageData, "ICC7");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 7 do not match." + mismatchInfo);
 
             // activate mode error
@@ -14545,9 +14722,9 @@ public partial class MainViewModel : ViewModelBase
             _icc8Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc8Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc8MessageData)
+        if (GetExpectedIccData(8) != icc8MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc8MessageData, "ICC8");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(8), icc8MessageData, "ICC8");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 8 do not match." + mismatchInfo);
 
             // activate mode error
@@ -14794,9 +14971,9 @@ public partial class MainViewModel : ViewModelBase
             _icc9Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc9Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc9MessageData)
+        if (GetExpectedIccData(9) != icc9MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc9MessageData, "ICC9");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(9), icc9MessageData, "ICC9");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 9 do not match." + mismatchInfo);
 
             // activate mode error
@@ -15043,9 +15220,9 @@ public partial class MainViewModel : ViewModelBase
             _icc10Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc10Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc10MessageData)
+        if (GetExpectedIccData(10) != icc10MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc10MessageData, "ICC10");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(10), icc10MessageData, "ICC10");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 10 do not match." + mismatchInfo);
 
             // activate mode error
@@ -15292,9 +15469,9 @@ public partial class MainViewModel : ViewModelBase
             _icc11Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc11Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc11MessageData)
+        if (GetExpectedIccData(11) != icc11MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc11MessageData, "ICC11");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(11), icc11MessageData, "ICC11");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 11 do not match." + mismatchInfo);
 
             // activate mode error
@@ -15541,9 +15718,9 @@ public partial class MainViewModel : ViewModelBase
             _icc12Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc12Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc12MessageData)
+        if (GetExpectedIccData(12) != icc12MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc12MessageData, "ICC12");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(12), icc12MessageData, "ICC12");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 12 do not match." + mismatchInfo);
 
             // activate mode error
@@ -15790,9 +15967,9 @@ public partial class MainViewModel : ViewModelBase
             _icc13Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc13Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc13MessageData)
+        if (GetExpectedIccData(13) != icc13MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc13MessageData, "ICC13");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(13), icc13MessageData, "ICC13");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 13 do not match." + mismatchInfo);
 
             // activate mode error
@@ -16039,9 +16216,9 @@ public partial class MainViewModel : ViewModelBase
             _icc14Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc14Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc14MessageData)
+        if (GetExpectedIccData(14) != icc14MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc14MessageData, "ICC14");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(14), icc14MessageData, "ICC14");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 14 do not match." + mismatchInfo);
 
             // activate mode error
@@ -16288,9 +16465,9 @@ public partial class MainViewModel : ViewModelBase
             _icc15Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc15Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc15MessageData)
+        if (GetExpectedIccData(15) != icc15MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc15MessageData, "ICC15");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(15), icc15MessageData, "ICC15");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 15 do not match." + mismatchInfo);
 
             // activate mode error
@@ -16537,9 +16714,9 @@ public partial class MainViewModel : ViewModelBase
             _icc16Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc16Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc16MessageData)
+        if (GetExpectedIccData(16) != icc16MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc16MessageData, "ICC16");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(16), icc16MessageData, "ICC16");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 16 do not match." + mismatchInfo);
 
             // activate mode error
@@ -16786,9 +16963,9 @@ public partial class MainViewModel : ViewModelBase
             _icc17Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc17Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc17MessageData)
+        if (GetExpectedIccData(17) != icc17MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc17MessageData, "ICC17");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(17), icc17MessageData, "ICC17");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 17 do not match." + mismatchInfo);
 
             // activate mode error
@@ -17035,9 +17212,9 @@ public partial class MainViewModel : ViewModelBase
             _icc18Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc18Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc18MessageData)
+        if (GetExpectedIccData(18) != icc18MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc18MessageData, "ICC18");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(18), icc18MessageData, "ICC18");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 18 do not match." + mismatchInfo);
 
             // activate mode error
@@ -17284,9 +17461,9 @@ public partial class MainViewModel : ViewModelBase
             _icc19Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc19Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc19MessageData)
+        if (GetExpectedIccData(19) != icc19MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc19MessageData, "ICC19");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(19), icc19MessageData, "ICC19");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 19 do not match." + mismatchInfo);
 
             // activate mode error
@@ -17536,9 +17713,9 @@ public partial class MainViewModel : ViewModelBase
             _icc20Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc20Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc20MessageData)
+        if (GetExpectedIccData(20) != icc20MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc20MessageData, "ICC20");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(20), icc20MessageData, "ICC20");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 20 do not match." + mismatchInfo);
 
             // activate mode error
@@ -17785,9 +17962,9 @@ public partial class MainViewModel : ViewModelBase
             _icc21Page.CompatBackground = new SolidColorBrush(Colors.LightGray);
             _icc21Page.EnhancedBackground = new SolidColorBrush(Colors.LightGreen);
         }
-        if (cmMessageData != icc21MessageData)
+        if (GetExpectedIccData(21) != icc21MessageData)
         {
-            string mismatchInfo = GetBitMismatchInfo(cmMessageData, icc21MessageData, "ICC21");
+            string mismatchInfo = GetBitMismatchInfo(GetExpectedIccData(21), icc21MessageData, "ICC21");
             _homePage.AppendLog("\nMODE ERROR: CM and LVICC 21 do not match." + mismatchInfo);
 
             // activate mode error

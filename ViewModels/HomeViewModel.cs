@@ -468,6 +468,37 @@ public partial class HomeViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Test mode stand-in for an individual LOW/MED/HI command from an LVICC page:
+    /// shows that one LVICC ON at the chosen intensity without sending anything.
+    /// </summary>
+    public void ShowTestModeIntensity(int lviccNumber, string level)
+    {
+        var page = _mainViewModel?.GetIccPage(lviccNumber);
+        if (page == null)
+            return;
+
+        IBrush Lit() => new SolidColorBrush(Colors.Green);
+        IBrush Unlit() => new SolidColorBrush(Colors.LightGray);
+        IBrush LitText() => new SolidColorBrush(Colors.White);
+        IBrush UnlitText() => new SolidColorBrush(Colors.Black);
+
+        page.OffButton = Unlit();
+        page.OffForeground = UnlitText();
+        page.RemButton = Lit();
+        page.RemForeground = LitText();
+        page.LowButton = level == "LOW" ? Lit() : Unlit();
+        page.LowForeground = level == "LOW" ? LitText() : UnlitText();
+        page.MedButton = level == "MED" ? Lit() : Unlit();
+        page.MedForeground = level == "MED" ? LitText() : UnlitText();
+        page.HighButton = level == "HIGH" ? Lit() : Unlit();
+        page.HighForeground = level == "HIGH" ? LitText() : UnlitText();
+
+        SetLviccPgBackground(lviccNumber, new SolidColorBrush(Colors.LightGreen));
+        _mainViewModel?.SetIccSideMenu(lviccNumber, level);
+        RefreshVisibleLviccs();
+    }
+
+    /// <summary>
     /// Demo state used for documentation screenshots while the simulator is still
     /// under development. Drives the UI only - no commands are sent over the serial
     /// port and no responses are parsed. Stays active until a port is connected,
