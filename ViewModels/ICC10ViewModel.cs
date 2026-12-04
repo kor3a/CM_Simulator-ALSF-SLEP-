@@ -244,6 +244,16 @@ public partial class ICC10ViewModel : ViewModelBase, ILviccPage
         PlckFlasherMisfires = "0";
     }
 
+    // LVICC SWITCH: LOW/MED/HI send a CM command addressed to this PLCK/LVICC only
+    [RelayCommand]
+    private Task LviccLow() => _mainViewModel.SendIccIntensityCommandAsync(10, _mainViewModel.fLowByte);
+
+    [RelayCommand]
+    private Task LviccMed() => _mainViewModel.SendIccIntensityCommandAsync(10, _mainViewModel.fMedByte);
+
+    [RelayCommand]
+    private Task LviccHigh() => _mainViewModel.SendIccIntensityCommandAsync(10, _mainViewModel.fHighByte);
+
     [RelayCommand]
     public void SubmitFlasherMisfires(string text)
     {

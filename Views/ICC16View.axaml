@@ -294,22 +294,13 @@
                 </Grid>
               </Border>
               <Border BorderThickness="5" BorderBrush="DarkGray" Margin="5,0" Height="60">
-                <Grid Width="60" Height="60">
-                  <Rectangle Width="60" Height="50" Fill="{Binding LowButton}" />
-                  <TextBlock Text="LOW" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="16" Foreground="{Binding LowForeground}"/>
-                </Grid>
+                <Button Content="LOW" FontSize="16" HorizontalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Width="60" Height="50" Foreground="{Binding LowForeground}" Background="{Binding LowButton}" Command="{Binding LviccLowCommand}"/>
               </Border>
               <Border BorderThickness="5" BorderBrush="DarkGray" Margin="5,0" Height="60">
-                <Grid Width="60" Height="60">
-                  <Rectangle Width="60" Height="50" Fill="{Binding MedButton}" />
-                  <TextBlock Text="MED" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="16" Foreground="{Binding MedForeground}"/>
-                </Grid>
+                <Button Content="MED" FontSize="16" HorizontalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Width="60" Height="50" Foreground="{Binding MedForeground}" Background="{Binding MedButton}" Command="{Binding LviccMedCommand}"/>
               </Border>
               <Border BorderThickness="5" BorderBrush="DarkGray" Margin="5,0" Height="60">
-                <Grid Width="60" Height="60">
-                  <Rectangle Width="60" Height="50" Fill="{Binding HighButton}" />
-                  <TextBlock Text="HI" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="16" Foreground="{Binding HighForeground}"/>
-                </Grid>
+                <Button Content="HI" FontSize="16" HorizontalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Width="60" Height="50" Foreground="{Binding HighForeground}" Background="{Binding HighButton}" Command="{Binding LviccHighCommand}"/>
               </Border>
             </StackPanel>
           </HeaderedContentControl>
